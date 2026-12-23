@@ -60,6 +60,11 @@ class ProjectionSettingsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 display_modes({'widthPixels': width, 'heightPixels': 480})
 
+    def test_odd_car_height_gets_even_encoder_sizes(self):
+        # Reported by a Peugeot through an AAWireless Nano.
+        self.assertEqual(display_modes({'widthPixels': 800, 'heightPixels': 455}),
+                         ((800, 454), (666, 378), (532, 302)))
+
     def test_safe_area_insets_from_view_areas(self):
         display = {
             'widthPixels': 1920,

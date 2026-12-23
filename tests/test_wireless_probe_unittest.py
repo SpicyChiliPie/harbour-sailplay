@@ -162,6 +162,46 @@ class ProbeTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
 
 
+class ZeroAckLinkTests(unittest.TestCase):
+    def test_identification_continues_when_the_peer_never_sends_bare_acks(self):
+        # SYN parameters logged from an AAWireless Nano.
+        synchronization_payload = struct.pack('>BBHHHBB', 1, 127, 65535, 0, 0, 0, 0) + bytes((1, 0, 2, 2, 1, 1))
+        phone, accessory = socket.socketpair()
+        stop = threading.Event()
+        worker = threading.Thread(target=module.probe, args=(phone, stop, 10))
+        decoder = Decoder()
+        queue = []
+        accessory.settimeout(2)
+        worker.start()
+
+        def receive():
+            while not queue:
+                queue.extend(decoder.feed(accessory.recv(4096)))
+            return queue.pop(0)
+
+        try:
+            accessory.sendall(DETECT)
+            self.assertEqual(receive(), DETECT)
+            accessory.sendall(encode(Packet(SYN, 0x20, 0, 0, synchronization_payload)))
+            syn = receive()
+            accessory.sendall(encode(Packet(ACK, 0x20, syn.sequence, 0, None)))
+            ident = receive()
+            self.assertEqual(ident.payload, Frame(0x1d00, b'').encoded())
+            accessory.sendall(encode(Packet(ACK, 0x21, ident.sequence, 1, Frame(0x1d01, b'').encoded())))
+            self.assertIsNone(receive().payload)
+            accepted = receive()
+            self.assertEqual(accepted.payload, Frame(0x1d02, b'').encoded())
+            # No ACK for 0x1d02: the certificate request must still follow.
+            cert_request = receive()
+            self.assertEqual(cert_request.payload, Frame(0xaa00, b'').encoded())
+            self.assertEqual(cert_request.sequence, (accepted.sequence + 1) & 255)
+        finally:
+            stop.set()
+            worker.join(2)
+            accessory.close()
+        self.assertFalse(worker.is_alive())
+
+
 class HidComponentTests(unittest.TestCase):
     def test_authenticated_link_delivers_hid_start_and_reports(self):
         from unittest import mock
