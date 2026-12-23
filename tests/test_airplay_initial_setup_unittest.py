@@ -38,7 +38,7 @@ class InitialSetupTests(unittest.TestCase):
 
     def run_attempts(self, setup_statuses, public_status=455, media_error=None,
                      peer_addresses=None, network_props=None, discovered_endpoints=None,
-                     connect_errors=()):
+                     connect_errors=(), head_unit=None):
         info = plistlib.dumps({'model': 'Fiat CARLINE_13'}, fmt=plistlib.FMT_BINARY)
         setup = plistlib.dumps({'eventPort': 7001, 'timingPort': 7002}, fmt=plistlib.FMT_BINARY)
         clients = []
@@ -62,7 +62,8 @@ class InitialSetupTests(unittest.TestCase):
                          target='/net/connman/service/test', loop=loop, phone_name='SailfishOS',
                          args=SimpleNamespace(sustained=False), collection_enabled=lambda: False,
                          socket_endpoint=lambda sock, method: ('192.168.3.100', 5000),
-                         airplay_iap_link=Mock(), session={
+                         airplay_iap_link=Mock(), invited=[], session={
+                             'head_unit': head_unit,
                              'addresses': peer_addresses,
                              'port': 7000, 'passphrase': 'fixture-passphrase',
                              'bluetooth_address': '50:56:A8:06:20:5E',
@@ -104,6 +105,16 @@ class InitialSetupTests(unittest.TestCase):
                 media.assert_called_once()
                 self.assertEqual(media.call_args.args[4], {'eventPort': 7001, 'timingPort': 7002})
                 self.assertNotIn('AirPlay probe failed', output)
+
+    def test_aawireless_receiver_is_paired_without_asking_for_public_info(self):
+        from carplay_proto import invitereceiver
+        with patch.object(invitereceiver, 'InviteReceiver') as receiver:
+            receiver.return_value.endpoints.return_value = [('fe80::1', 8081)]
+            # The first request the receiver sees must no longer be public /info.
+            media, output, connections = self.run_attempts([200], public_status=200, peer_addresses=[],
+                                                           head_unit={'manufacturer': 'AAWireless'})
+        self.assertIn('AirPlay public /info skipped', output)
+        self.assertEqual(connections.call_args.args[:2], ('fe80::1', 8081))
 
     def test_rejected_second_address_cannot_reuse_first_address_setup(self):
         media, output, _ = self.run_attempts([200, 400], media_error=EOFError('fixture media failure'))

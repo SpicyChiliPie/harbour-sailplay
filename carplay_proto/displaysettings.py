@@ -7,7 +7,7 @@ RESOLUTIONS = ((1920, 720), (1600, 600), (1280, 480))
 
 def display_modes(display):
     width, height = int(display['widthPixels']), int(display['heightPixels'])
-    if not (320 <= width <= 7680 and 240 <= height <= 4320) or width % 2 or height % 2:
+    if not (320 <= width <= 7680 and 240 <= height <= 4320) or width % 2:
         raise ValueError('invalid head-unit display dimensions')
     # These are encoder scaling choices, not advertised decoder modes.
     return tuple((width * n // 6 // 2 * 2, height * n // 6 // 2 * 2) for n in (6, 5, 4))

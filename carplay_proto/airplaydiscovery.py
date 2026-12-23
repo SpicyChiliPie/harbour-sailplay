@@ -139,10 +139,33 @@ def receiver_endpoints(records):
     return result[:8]
 
 
-def discover(interface, timeout=5, log=print):
+def _listener(family, interface, index):
+    """Also hear multicast answers: some receivers never reply by unicast."""
+    sock = socket.socket(family, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b'\0')
+        if family == socket.AF_INET:
+            sock.bind(('', 5353))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                            struct.pack('=4s4si', socket.inet_aton('224.0.0.251'), b'\0' * 4, index))
+        else:
+            sock.bind(('::', 5353))
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP,
+                            socket.inet_pton(family, 'ff02::fb') + struct.pack('@I', index))
+        sock.setblocking(False)
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+def discover(interface, timeout=5, log=print, listen=False):
     log('AirPlay mDNS discovery started interface={} timeoutSeconds={}'.format(interface, timeout))
     index = socket.if_nametoindex(interface)
     transports = []
+    listeners = []
     records = {}
     questions = {(name, 12) for name in SERVICES}
     deadline = time.monotonic() + timeout
@@ -173,6 +196,12 @@ def discover(interface, timeout=5, log=print):
                 sock.close()
                 continue
             transports.append((sock, destination))
+        if listen:
+            for family in (socket.AF_INET, socket.AF_INET6):
+                try:
+                    listeners.append(_listener(family, interface, index))
+                except OSError as error:
+                    log('AirPlay mDNS listener unavailable family={} errno={}'.format(family, error.errno))
         while transports and time.monotonic() < deadline:
             now = time.monotonic()
             if now >= next_query:
@@ -183,12 +212,13 @@ def discover(interface, timeout=5, log=print):
                     except OSError as error:
                         log('AirPlay mDNS query failed destination={} errno={}'.format(destination[0], error.errno))
                 next_query = now + 1
-            ready, _, _ = select.select([sock for sock, _ in transports], [], [],
+            ready, _, _ = select.select([sock for sock, _ in transports] + listeners, [], [],
                                         max(0, min(1, deadline - time.monotonic())))
             for sock in ready:
                 try:
                     packet, peer = sock.recvfrom(65535)
-                    if peer[1] != 5353:
+                    # Listeners also see queries, including our own.
+                    if peer[1] != 5353 or (sock in listeners and len(packet) > 2 and not packet[2] & 0x80):
                         continue
                     response = parse_response(packet)
                 except (OSError, ValueError) as error:
@@ -216,7 +246,7 @@ def discover(interface, timeout=5, log=print):
                 if len(questions) != previous:
                     next_query = 0
     finally:
-        for sock, _ in transports:
+        for sock in [sock for sock, _ in transports] + listeners:
             sock.close()
     log('AirPlay endpoint discovery failed interface={} reason=no-mDNS-receiver'.format(interface))
     return []

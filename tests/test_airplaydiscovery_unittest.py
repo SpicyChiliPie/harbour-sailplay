@@ -414,3 +414,18 @@ class BoundControlTests(unittest.TestCase):
                 patch.object(rtspclient.socket, 'if_nametoindex', return_value=7):
             rtspclient.connect('fe80::abcd%wlan0', 12345, 'wlan0', bind_device=True)
         sock.connect.assert_called_once_with(('fe80::abcd', 12345, 0, 7))
+
+
+class SequenceHeaderTests(unittest.TestCase):
+    def reply(self, headers, lenient):
+        sock = Mock()
+        sock.recv.return_value = b'RTSP/1.0 200 OK\r\n' + headers + b'Content-Length: 0\r\n\r\n'
+        client = rtspclient.RTSPClient(sock)
+        client.lenient_cseq = lenient
+        return client.request('POST', '/pair-setup')[0]
+
+    def test_an_unexpected_cseq_is_accepted_only_for_a_lenient_receiver(self):
+        for headers in (b'', b'CSeq: 7\r\n'):
+            self.assertEqual(self.reply(headers, True), 200)
+            with self.assertRaisesRegex(ValueError, 'sequence mismatch'):
+                self.reply(headers, False)

@@ -39,6 +39,9 @@ class RTSPClient:
         self.sock, self.sequence, self.buffer = sock, 0, b''
         self._broken = False
         self._closing = False
+        # The AAWireless Nano answers with CSeq numbers of its own. Requests
+        # are serialized by the lock, so the next response is the answer.
+        self.lenient_cseq = False
         # Requests come from the session thread, the feedback thread and the
         # iAP2 tunnel; each request/response pair must not interleave.
         self.lock = threading.RLock()
@@ -123,8 +126,13 @@ class RTSPClient:
             if key in response:
                 raise ValueError('duplicate RTSP header')
             response[key] = value.strip()
-        if response.get('cseq') != str(self.sequence):
-            raise ValueError('RTSP sequence mismatch')
+        received = response.get('cseq')
+        if received != str(self.sequence):
+            detail = 'RTSP sequence mismatch sent={} received={!r} status={!r}'.format(
+                self.sequence, received, lines[0])
+            if not self.lenient_cseq:
+                raise ValueError(detail)
+            logging.info('%s; accepted for this receiver', detail)
         size = int(response.get('content-length', '0'))
         if not 0 <= size <= 4 * 1024 * 1024:
             raise ValueError('oversized RTSP body')
