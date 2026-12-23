@@ -15,6 +15,12 @@ QString translated(const char *message)
 
 SailplayContentHost::SailplayContentHost(QObject *parent) : QObject(parent), m_session(this)
 {
+    m_requestTimer.setSingleShot(true);
+    connect(&m_requestTimer, &QTimer::timeout, this, [this]() {
+        if (!m_request) return;
+        clearRequest();
+        fail(translated("Content request timed out"));
+    });
     connect(&m_session, &SailplaySession::stateChanged, this, &SailplayContentHost::receiveState);
     connect(&m_session, &SailplaySession::readyChanged, this, [this](bool ready) {
         if (ready && m_session.applicationId() != m_declaration.applicationId) {
@@ -24,26 +30,28 @@ SailplayContentHost::SailplayContentHost(QObject *parent) : QObject(parent), m_s
         }
         if (ready) {
             m_session.setActive(m_active);
-            if (m_location.id != QStringLiteral("root") || !m_location.query.isEmpty()) requestPage();
+            if (m_location.id != QStringLiteral("root") || !m_location.query.isEmpty()) {
+                if (m_active) requestPage();
+                else m_refreshWanted = true;
+            } else if (m_active) {
+                pump();
+            }
         }
         emit changed();
     });
     connect(&m_session, &SailplaySession::errorOccurred, this,
-        [this](const QString &, const QString &message) { m_request = 0; m_activatedItem.clear(); fail(message); });
+        [this](const QString &, const QString &message) { clearRequest(); fail(message); });
     connect(&m_session, &SailplaySession::requestFinished, this,
         [this](qulonglong id, qulonglong, const QVariantMap &result, const QString &error, const QString &message) {
             if (id != m_request) return;
-            m_request = 0;
             const QString activated = m_activatedItem;
-            m_activatedItem.clear();
+            clearRequest();
             if (!error.isEmpty()) {
                 if (m_refreshWanted) refresh();
                 fail(message);
                 return;
             }
             if (!m_pageRequest) {
-                // An action may have changed the pinned folder, such as a queue.
-                m_sideWanted = !m_sideId.isEmpty();
                 refresh();
                 // With a side panel the choice is shown in place: stay on the page.
                 if (!activated.isEmpty() && m_sideId.isEmpty()) emit itemActivated(activated);
@@ -92,9 +100,31 @@ SailplayContentHost::~SailplayContentHost()
     close();
 }
 
+void SailplayContentHost::startRequest(qulonglong request)
+{
+    m_request = request;
+    if (m_request && m_requestTimeoutMs > 0) m_requestTimer.start(m_requestTimeoutMs);
+    else m_requestTimer.stop();
+}
+
+void SailplayContentHost::clearRequest()
+{
+    m_request = 0;
+    m_requestTimer.stop();
+    m_activatedItem.clear();
+}
+
 void SailplayContentHost::open(const SailplayApplication &declaration, const QString &name)
 {
-    if (declaration.presentationId() == m_declaration.presentationId() && m_error.isEmpty()) return;
+    if (declaration.presentationId() == m_declaration.presentationId() && m_error.isEmpty()) {
+        if (m_request) {
+            clearRequest();
+            m_refreshWanted = true;
+            emit changed();
+            if (ready() && m_active) refresh();
+        }
+        return;
+    }
     close();
     m_declaration = declaration;
     m_name = name;
@@ -107,14 +137,24 @@ void SailplayContentHost::setActive(bool active)
 {
     m_active = active;
     if (ready()) m_session.setActive(active);
+    if (active) {
+        if (m_request) {
+            clearRequest();
+            m_refreshWanted = true;
+            emit changed();
+        }
+        if (ready()) {
+            if (m_refreshWanted) refresh();
+            else pump();
+        }
+    }
 }
 
 void SailplayContentHost::close()
 {
     const QSignalBlocker blocker(&m_session);
     m_session.close();
-    m_request = 0;
-    m_activatedItem.clear();
+    clearRequest();
     m_page.clear();
     m_root.clear();
     m_rootPresentation.clear();
@@ -137,7 +177,7 @@ void SailplayContentHost::close()
 void SailplayContentHost::receiveState()
 {
     if (!m_session.revision()) {
-        m_request = 0;
+        clearRequest();
         m_root.clear();
         m_rootPresentation.clear();
         m_page.clear();
@@ -166,10 +206,10 @@ void SailplayContentHost::receiveState()
             m_sideId = side;
             m_side.clear();
         }
-        if (contentChanged) m_sideWanted = !m_sideId.isEmpty();
         // A pending action remains pending across its own state publication.
+        // While inactive, defer content requests until setActive(true).
         if (contentChanged) {
-            if (busy()) m_refreshWanted = true;
+            if (busy() || !m_active) m_refreshWanted = true;
             else refresh();
         }
     }
@@ -179,15 +219,26 @@ void SailplayContentHost::receiveState()
 void SailplayContentHost::requestPage(uint offset)
 {
     if (!ready()) return;
+    if (!m_active) {
+        m_refreshWanted = true;
+        return;
+    }
     m_offset = offset;
     m_target = Main;
     m_requestedVersion = m_root.value("version").toULongLong();
     m_pageRequest = true;
-    QVariantMap parameters = {{"id", m_location.id}, {"offset", offset}, {"limit", uint(50)}};
     const bool search = !m_location.query.isEmpty();
-    if (search) parameters.insert(QStringLiteral("query"), m_location.query);
-    m_request = m_session.invoke(search ? QStringLiteral("content.search") : QStringLiteral("content.browse"),
-                                parameters);
+    qulonglong request = 0;
+    if (m_session.supportsContentReply()) {
+        request = search ? m_session.searchContent(m_location.id, m_location.query, offset, uint(50))
+                         : m_session.browseContent(m_location.id, offset, uint(50));
+    } else {
+        QVariantMap parameters = {{"id", m_location.id}, {"offset", offset}, {"limit", uint(50)}};
+        if (search) parameters.insert(QStringLiteral("query"), m_location.query);
+        request = m_session.invoke(search ? QStringLiteral("content.search") : QStringLiteral("content.browse"),
+                                   parameters);
+    }
+    startRequest(request);
     m_error.clear();
     emit changed();
 }
@@ -251,7 +302,7 @@ void SailplayContentHost::chooseMaster()
 // One request at a time: after the page itself, its detail, then the side panel.
 void SailplayContentHost::pump()
 {
-    if (m_request || !ready()) return;
+    if (m_request || !ready() || !m_active) return;
     if (m_detailWanted && !m_location.master.isEmpty()) requestPane(Detail, 0);
     else if (m_sideWanted && !m_sideId.isEmpty()) requestPane(Side, 0);
 }
@@ -259,13 +310,20 @@ void SailplayContentHost::pump()
 void SailplayContentHost::requestPane(Target target, uint offset)
 {
     if (!ready()) return;
+    if (!m_active) {
+        (target == Detail ? m_detailWanted : m_sideWanted) = true;
+        return;
+    }
     m_target = target;
     m_paneOffset = offset;
     (target == Detail ? m_detailWanted : m_sideWanted) = false;
     m_requestedVersion = m_root.value("version").toULongLong();
     m_pageRequest = true;
-    m_request = m_session.invoke(QStringLiteral("content.browse"),
-        {{"id", target == Detail ? m_location.master : m_sideId}, {"offset", offset}, {"limit", uint(50)}});
+    const QString id = target == Detail ? m_location.master : m_sideId;
+    const qulonglong request = m_session.supportsContentReply()
+        ? m_session.browseContent(id, offset, uint(50))
+        : m_session.invoke(QStringLiteral("content.browse"), {{"id", id}, {"offset", offset}, {"limit", uint(50)}});
+    startRequest(request);
     emit changed();
 }
 
@@ -363,21 +421,24 @@ void SailplayContentHost::moreSide()
 
 // A tabbed page lists folders only. Its folders become a tab bar and the host
 // shows the selected folder beneath it, without adding to the browsing history.
-bool SailplayContentHost::enterTabs(const QVariantMap &page, const QVariantList &items, const QVariantMap &presentation)
+bool SailplayContentHost::enterTabs(const QVariantMap &page, const QVariantList &items,
+                                    const QVariantMap &presentation, const QString &preferred)
 {
     if (!presentation.value(QStringLiteral("tabs")).toBool() || !m_location.tabs.isEmpty()
         || !m_location.query.isEmpty() || page.value("hasMore").toBool() || items.isEmpty() || items.size() > 12)
         return false;
-    QString first;
+    QString selected;
     for (const QVariant &entry : items) {
         const QVariantMap item = entry.toMap();
         if (item.value("kind") != QStringLiteral("folder")) return false;
-        if (first.isEmpty() && item.value("enabled").toBool()) first = item.value("id").toString();
+        if (!item.value("enabled").toBool()) continue;
+        const QString id = item.value("id").toString();
+        if (selected.isEmpty() || id == preferred) selected = id;
     }
-    if (first.isEmpty()) return false;
+    if (selected.isEmpty()) return false;
     m_location.tabs = items;
     m_location.tabsOwner = page.value("id").toString();
-    m_location.id = first;
+    m_location.id = selected;
     m_page.clear();
     m_items.clear();
     requestPage();
@@ -386,8 +447,9 @@ bool SailplayContentHost::enterTabs(const QVariantMap &page, const QVariantList 
 
 void SailplayContentHost::refresh()
 {
-    m_request = 0;
+    clearRequest();
     m_refreshWanted = false;
+    m_sideWanted = !m_sideId.isEmpty();
     if (m_location.tabsOwner == QStringLiteral("root") && m_location.query.isEmpty() && !m_root.isEmpty()) {
         // The root's folders may have changed: rebuild its tab bar, keeping the selected tab when it remains.
         const QString selected = m_location.id;
@@ -396,17 +458,7 @@ void SailplayContentHost::refresh()
         m_location.master = master;
         const QVariantList items = withoutSide(m_root,
             SailplayContent::presentedItems(m_root.value("items").toList(), m_rootPresentation));
-        if (enterTabs(m_root, items, m_rootPresentation)) {
-            for (const QVariant &entry : m_location.tabs) {
-                const QVariantMap item = entry.toMap();
-                if (item.value("id").toString() == selected && item.value("enabled").toBool()
-                    && m_location.id != selected) {
-                    m_location.id = selected;
-                    requestPage();
-                }
-            }
-            return;
-        }
+        if (enterTabs(m_root, items, m_rootPresentation, selected)) return;
     }
     if (m_location.id == QStringLiteral("root") && m_location.query.isEmpty() && !m_root.isEmpty()) {
         const QVariantList items = withoutSide(m_root,
@@ -445,7 +497,7 @@ void SailplayContentHost::invokeItem(const QVariantMap &item, bool listItem)
     } else {
         m_pageRequest = false;
         m_activatedItem = listItem ? item.value("id").toString() : QString();
-        m_request = m_session.invoke(item.value("action").toString(), item.value("parameters").toMap(), m_session.revision());
+        startRequest(m_session.invoke(item.value("action").toString(), item.value("parameters").toMap(), m_session.revision()));
         emit changed();
     }
 }

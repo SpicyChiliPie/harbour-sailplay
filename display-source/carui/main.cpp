@@ -33,6 +33,7 @@
 #include <QDBusArgument>
 #include <QDBusObjectPath>
 #include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <functional>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -61,6 +62,7 @@
 #include "musichost.h"
 #include "diagnosticslogging.h"
 #include "inputdismissal.h"
+#include "appsupporticon.h"
 
 static const char *kSystemConfig = "/opt/sailplay/carui-apps.conf";
 static volatile sig_atomic_t g_stopRequested = 0;
@@ -769,6 +771,7 @@ class CarUiController : public QObject
     Q_PROPERTY(QStringList projectionResolutions READ projectionResolutions NOTIFY projectionSettingsChanged)
     Q_PROPERTY(int maximumFps READ maximumFps NOTIFY projectionSettingsChanged)
     Q_PROPERTY(QVariantMap safeAreaInsets READ safeAreaInsets NOTIFY projectionSettingsChanged)
+    Q_PROPERTY(int keyboardHeightPercent READ keyboardHeightPercent NOTIFY keyboardHeightPercentChanged)
     Q_PROPERTY(int projectionProtocolIndex READ projectionProtocolIndex NOTIFY projectionProtocolChanged)
     Q_PROPERTY(QString activeProjectionProtocol READ activeProjectionProtocol NOTIFY projectionProtocolChanged)
     Q_PROPERTY(QString projectionConnectionState READ projectionConnectionState NOTIFY projectionProtocolChanged)
@@ -1172,7 +1175,11 @@ public:
         if (id.isEmpty() || id.contains(QLatin1Char('/'))) return QString();
         if (const AvailableApp *app = findAvailable(musicApplicationId(id))) return app->icon;
         QSettings desktop(QStringLiteral("/usr/share/applications/") + id + QStringLiteral(".desktop"), QSettings::IniFormat);
-        return resolveIcon(desktop.value(QStringLiteral("Desktop Entry/Icon")).toString());
+        const QString icon = resolveIcon(desktop.value(QStringLiteral("Desktop Entry/Icon")).toString());
+        if (!icon.isEmpty()) return icon;
+        // Android App Support players: the launcher is user-local.
+        return resolveIcon(appSupportLauncherIcon(id,
+            QDir::home().filePath(QStringLiteral(".local/share/applications"))));
     }
     Q_INVOKABLE void rememberMusicPlayer(const QString &service) {
         if (!isLocalMusicService(service)) return;
@@ -1489,31 +1496,21 @@ public:
             watcher->deleteLater();
         });
     }
-    Q_INVOKABLE double playerMaxRate(const QString &service) {
-        if (!service.startsWith(QLatin1String("org.mpris.MediaPlayer2."))) return 1.0;
+    Q_INVOKABLE void requestPlayerRates(const QString &service, int requestId) {
+        if (!service.startsWith(QLatin1String("org.mpris.MediaPlayer2."))) return;
         QDBusMessage call = QDBusMessage::createMethodCall(service,
             QStringLiteral("/org/mpris/MediaPlayer2"),
-            QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
-        call.setArguments({QStringLiteral("org.mpris.MediaPlayer2.Player"), QStringLiteral("MaximumRate")});
-        const QDBusMessage reply = QDBusConnection::sessionBus().call(call, QDBus::Block, 300);
-        if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()) {
-            const double value = reply.arguments().first().value<QDBusVariant>().variant().toDouble();
-            if (value > 0) return value;
-        }
-        return 1.0;
-    }
-    Q_INVOKABLE double playerRate(const QString &service) {
-        if (!service.startsWith(QLatin1String("org.mpris.MediaPlayer2."))) return 1.0;
-        QDBusMessage call = QDBusMessage::createMethodCall(service,
-            QStringLiteral("/org/mpris/MediaPlayer2"),
-            QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
-        call.setArguments({QStringLiteral("org.mpris.MediaPlayer2.Player"), QStringLiteral("Rate")});
-        const QDBusMessage reply = QDBusConnection::sessionBus().call(call, QDBus::Block, 300);
-        if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()) {
-            const double value = reply.arguments().first().value<QDBusVariant>().variant().toDouble();
-            if (value > 0) return value;
-        }
-        return 1.0;
+            QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("GetAll"));
+        call.setArguments({QStringLiteral("org.mpris.MediaPlayer2.Player")});
+        auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(call, 1000), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, service, requestId]() {
+            QDBusPendingReply<QVariantMap> reply = *watcher;
+            watcher->deleteLater();
+            if (reply.isError()) return;
+            const QVariantMap rates = reply.value();
+            emit playerRatesAvailable(service, requestId, rates.value("MaximumRate").toDouble(),
+                                      rates.value("Rate").toDouble());
+        });
     }
     Q_INVOKABLE void setPlayerRate(const QString &service, double rate) {
         if (!service.startsWith(QLatin1String("org.mpris.MediaPlayer2.")) || !(rate > 0 && rate <= 4.0)) return;
@@ -1612,6 +1609,40 @@ public:
     int projectionFps() const {
         QSettings settings(QDir::homePath() + QStringLiteral("/.config/sailplay/display.ini"), QSettings::IniFormat);
         return qMin(settings.value(QStringLiteral("Display/fps"), 30).toInt() == 60 ? 60 : 30, maximumFps());
+    }
+    // Height of the car keyboard's keys in percent of the display height; the
+    // compositor (imira-comp.cpp, keyboardShrink) reads the same key each time the
+    // keyboard opens and clamps it to the same range.
+    static int clampKeyboardHeightPercent(const QVariant &value) {
+        bool ok = false;
+        const int percent = value.toInt(&ok);
+        return ok ? qBound(25, percent, 80) : 40;
+    }
+    int keyboardHeightPercent() const {
+        QSettings settings(QDir::homePath() + QStringLiteral("/.config/sailplay/display.ini"), QSettings::IniFormat);
+        return clampKeyboardHeightPercent(settings.value(QStringLiteral("Keyboard/heightPercent"), 40));
+    }
+    Q_INVOKABLE void setKeyboardHeightPercent(int percent) {
+        percent = clampKeyboardHeightPercent(percent);
+        if (percent == keyboardHeightPercent()) return;
+        QDir().mkpath(QDir::homePath() + QStringLiteral("/.config/sailplay"));
+        const QString path = QDir::homePath() + QStringLiteral("/.config/sailplay/display.ini");
+        QSettings settings(path, QSettings::IniFormat);
+        const QString key = QStringLiteral("Keyboard/heightPercent");
+        const QVariant previous = settings.value(key);
+        settings.setValue(key, percent);
+        settings.sync();
+        if (settings.status() != QSettings::NoError) {
+            // Take the unsaved value out of QSettings' in-process cache again, so the
+            // getter (and a later sync) see the stored value, and the controls follow it.
+            if (previous.isValid()) settings.setValue(key, previous); else settings.remove(key);
+            m_serviceError = tr("Could not save the car keyboard size");
+            emit serviceRunningChanged();
+            emit keyboardHeightPercentChanged();
+            return;
+        }
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        emit keyboardHeightPercentChanged();
     }
     Q_INVOKABLE void setProjectionSettings(int index, int fps) {
         if (index < 0 || index > 2 || fps < 1 || fps > 60) return;
@@ -1944,6 +1975,7 @@ signals:
     void playerPlaybackFinished(const QString &service, bool success);
     void playerQueueAvailable(const QString &service, const QVariantList &items, int index, const QString &revision, bool loading, bool error);
     void playerPositionAvailable(const QString &service, const QString &trackKey, double seconds);
+    void playerRatesAvailable(const QString &service, int requestId, double maximumRate, double rate);
     void themeSettingsChanged();
     void showMusicLyricsChanged();
     void rememberedMusicChanged();
@@ -1952,6 +1984,7 @@ signals:
     void weatherSettingsChanged();
     void artworkAvailable(const QString &key, const QUrl &localUrl);
     void projectionSettingsChanged();
+    void keyboardHeightPercentChanged();
     void projectionProtocolChanged();
     void connectionSettingsOpenFailed();
     void tilesChanged();
