@@ -382,6 +382,7 @@ def main():
             print('New HU profile: IPv4 DHCP enabled; temporary profile will be removed on restoration',flush=True)
         service(target).SetProperty('Passphrase', dbus.String(session['passphrase'], variant_level=1))
         print('ConnMan accepted the HU passphrase property (value redacted)', flush=True)
+    invited = []
     def connected():
         if wpa2_retry.started:
             return
@@ -395,8 +396,17 @@ def main():
             (time.monotonic()-session_started)*1000), flush=True)
         print('HU IP state: {}'.format({key:str(props.get(key)) for key in ('IPv4','IPv6','IPv6.Configuration')}), flush=True)
         from carplay_proto.airplaydiscovery import endpoints
-        for address, port in endpoints(session['addresses'], session['port'], props,
-                                       log=lambda line: print(line, flush=True)):
+        candidates = None
+        from carplay_proto.invitereceiver import InviteReceiver, needs_invite
+        if needs_invite(session):
+            invited.append(InviteReceiver(interface, session.get('bluetooth_address'),
+                                          log=lambda line: print(line, flush=True)))
+            try:
+                candidates = invited[0].endpoints()
+            except OSError as error:
+                print('CarPlay invite failed errno={}'.format(error.errno), flush=True)
+        for address, port in candidates or endpoints(session['addresses'], session['port'], props,
+                                                     log=lambda line: print(line, flush=True)):
             client = None
             timing = None
             setup_status = None
@@ -411,9 +421,15 @@ def main():
                     socket_endpoint(client.sock,'getsockname'),socket_endpoint(client.sock,'getpeername'),
                     (time.monotonic()-attempt_started)*1000),flush=True)
                 stage = 'public-info'
-                status, headers, body = client.request('GET', '/info', plistlib.dumps({}, fmt=plistlib.FMT_BINARY),
-                    {'Content-Type':'application/x-apple-binary-plist', 'User-Agent':'AirPlay/566.25.21'})
-                print('AirPlay /info status={}, bytes={}'.format(status, len(body)), flush=True)
+                if needs_invite(session):
+                    # The AAWireless Nano never answers /info before pairing.
+                    status, headers, body = 455, {}, b''
+                    client.lenient_cseq = True
+                    print('AirPlay public /info skipped; pairing first', flush=True)
+                else:
+                    status, headers, body = client.request('GET', '/info', plistlib.dumps({}, fmt=plistlib.FMT_BINARY),
+                        {'Content-Type':'application/x-apple-binary-plist', 'User-Agent':'AirPlay/566.25.21'})
+                    print('AirPlay /info status={}, bytes={}'.format(status, len(body)), flush=True)
                 # Public /info does not establish encrypted media keys.
                 if status in (200, 401, 455):
                     from carplay_proto.airplaypair import pair_setup, pair_verify
@@ -688,6 +704,8 @@ def main():
         loop.run()
     finally:
         print('Wi-Fi/AirPlay handover worker exiting; releasing media lock', flush=True)
+        for receiver in invited:
+            receiver.close()
         network_trace.close()
         try:
             manager.UnregisterAgent(dbus.ObjectPath('/org/sailplay/WifiAgent'))

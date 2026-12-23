@@ -270,6 +270,7 @@ def probe(sock, stop, duration, certificate_out=None, accessory_key=None,
     retries = 0
     ack_timeout_s = 1.0
     max_retransmissions = 5
+    expects_acks = True
     pending_ack_recoveries = 0
     identification_state = IdentificationState(transport=transport)
     detection_deadline = time.monotonic() + 15
@@ -337,6 +338,8 @@ def probe(sock, stop, duration, certificate_out=None, accessory_key=None,
                 sock.sendall(encode(pending._replace(acknowledgement=last_rx)))
                 retries += 1
                 retry_at = now + ack_timeout_s
+                if not expects_acks:
+                    pending = None
             try:
                 raw = sock.recv(4096)
             except socket.timeout:
@@ -379,6 +382,9 @@ def probe(sock, stop, duration, certificate_out=None, accessory_key=None,
                         session = controls[0]
                         ack_timeout_s = max(0.5, min(5.0, limits[3] / 1000.0)) if limits[3] else 2.0
                         max_retransmissions = max(3, min(10, limits[5] or 5))
+                        # All timers and counters zero: the link itself is reliable and the
+                        # peer sends no ACK for a message it does not answer (AAWireless).
+                        expects_acks = any(limits[3:7])
                         peer_syn = True
                         last_rx = packet.sequence
                         sync_payload = packet.payload
