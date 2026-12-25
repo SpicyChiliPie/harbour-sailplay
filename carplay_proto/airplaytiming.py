@@ -9,9 +9,19 @@ from .qos import DSCP_CS6_TOS, apply_dscp
 NTP_EPOCH_OFFSET = 2208988800
 
 
+_epoch_offset = None
+
+
 def ntp_epoch_offset():
-    """Seconds between time.monotonic_ns()=0 and the NTP 1900 epoch."""
-    return int(time.time()) + NTP_EPOCH_OFFSET - (time.monotonic_ns() // 1000000000)
+    """Seconds between time.monotonic_ns()=0 and the NTP 1900 epoch.
+
+    Computed once: timing replies, video and audio must use the same value, and
+    truncating the two clocks again can give a result one second apart.
+    """
+    global _epoch_offset
+    if _epoch_offset is None:
+        _epoch_offset = int(time.time()) + NTP_EPOCH_OFFSET - (time.monotonic_ns() // 1000000000)
+    return _epoch_offset
 
 
 def ntp_timestamp(nanos, epoch_offset_secs=0):

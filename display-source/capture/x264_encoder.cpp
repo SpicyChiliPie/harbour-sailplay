@@ -9,7 +9,7 @@
 #include "x264.h"
 
 bool X264Encoder::init(int width, int height, int fps, int bitrate,
-                       const OutputCallback &cb)
+                       const OutputCallback &cb, int threads)
 {
     m_cb = cb;
     m_width = width;
@@ -24,7 +24,7 @@ bool X264Encoder::init(int width, int height, int fps, int bitrate,
     param.i_height = height;
     param.i_fps_num = fps;
     param.i_fps_den = 1;
-    param.i_threads = 2;
+    param.i_threads = threads; /* zerolatency: one slice per thread */
     param.i_csp = X264_CSP_I420;
     /* UI frames need stable quality, rather than spending an ABR budget on
      * a motionless gradient. Keep VBV as the transport safety limit. */

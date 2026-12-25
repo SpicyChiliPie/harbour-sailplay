@@ -11,8 +11,11 @@ from .videodemo import ScreenEncoder
 
 class ScreenStream:
     def __init__(self, client, address, interface, shared, display, video, stream_id, width=1920, height=720, request_keyframe=None, packet_profile='ios',
-                 resume_record=True, keepalive_stats=False, fps=30, epoch_offset_secs=0):
+                 resume_record=True, keepalive_stats=False, fps=30, epoch_offset_secs=0,
+                 latency_ms=75):
         self.packet_profile=packet_profile
+        self.latency_ms=latency_ms
+        self._reset_stats()
         self.resume_record=resume_record
         self.keepalive_stats=keepalive_stats
         self.fps=fps
@@ -75,7 +78,7 @@ class ScreenStream:
                 return
             stream_id = int.from_bytes(os.urandom(7), 'big') or 1
             payload = {'streams': [{'type': 110, 'streamConnectionID': stream_id,
-                        'latencyMs': 75, 'uuid': self.display['uuid']}]}
+                        'latencyMs': self.latency_ms, 'uuid': self.display['uuid']}]}
             status, _, body = self.client.request('SETUP', '/setup',
                 plistlib.dumps(payload, fmt=plistlib.FMT_BINARY),
                 {'Content-Type': 'application/x-apple-binary-plist'})
@@ -86,6 +89,7 @@ class ScreenStream:
             self.video = connect(self.address, int(stream['dataPort']), self.interface).sock
             self.encoder = ScreenEncoder(self.shared, stream_id, self.packet_profile, epoch_offset_secs=self.epoch_offset_secs)
             self.config, self.need_idr = None, True
+            self._reset_stats()
             if self.resume_record:
                 try:
                     status, _, _ = self.client.request('RECORD', '/')
@@ -138,6 +142,26 @@ class ScreenStream:
                 return False
             return self._send_keepalive_locked(time.monotonic())
 
+    def _reset_stats(self):
+        self.stats_since = None
+        self.stats_frames = self.stats_bytes = self.stats_largest = 0
+        self.stats_slowest = 0.0
+
+    def _record_stats(self, size, started, finished):
+        """Log what reached the socket; long sends mean the link is not keeping up."""
+        if self.stats_since is None:
+            self.stats_since = started
+        self.stats_frames += 1
+        self.stats_bytes += size
+        self.stats_largest = max(self.stats_largest, size)
+        self.stats_slowest = max(self.stats_slowest, finished - started)
+        elapsed = finished - self.stats_since
+        if elapsed >= 5:
+            print('Screen send stats fps={:.1f} kbps={:.0f} maxFrameBytes={} maxSendMs={:.1f}'.format(
+                self.stats_frames / elapsed, self.stats_bytes * 8 / elapsed / 1000,
+                self.stats_largest, self.stats_slowest * 1000), flush=True)
+            self._reset_stats()
+
     def send(self, config, nals, timestamp):
         with self.lock:
             if self.video is None or self.desired_owner!=1:
@@ -147,7 +171,10 @@ class ScreenStream:
             if config != self.config:
                 self.video.sendall(self.encoder.config(config, self.width, self.height, timestamp))
                 self.config = config
-            self.video.sendall(self.encoder.frame(nals, timestamp, self.width, self.height))
+            packet = self.encoder.frame(nals, timestamp, self.width, self.height)
+            started = time.monotonic()
+            self.video.sendall(packet)
+            self._record_stats(len(packet), started, time.monotonic())
             if self.need_idr:
                 print('Screen stream starts from IDR', flush=True)
                 self.need_idr = False

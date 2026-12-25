@@ -24,7 +24,7 @@ public:
 
     // Encode I420 frames.
     bool init(int width, int height, int fps, int bitrate,
-              const OutputCallback &cb);
+              const OutputCallback &cb, int threads = 2);
     bool encode(const uint8_t *i420, size_t size, bool forceIdr = false);
     void stop();
 
