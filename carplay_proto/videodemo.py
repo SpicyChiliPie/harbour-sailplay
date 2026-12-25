@@ -523,10 +523,14 @@ def run_demo(client,address,interface,shared,setup_info,info,path=None,seconds=1
     display = info['displays'][0]
     pipeline = None
     width,height,fps=1920,720,30
+    overrides={}
     if live:
         from .displaysettings import display_safe_insets, load_settings, publish_display, view_area_insets
         current_insets = display_safe_insets(display)
         width,height,fps=load_settings(display=display)
+        from . import videodebug
+        overrides=videodebug.load()
+        fps=min(fps,overrides.get('fps',fps))
         print('Projection settings: {}x{} {}fps'.format(width,height,fps),flush=True)
     if not live:
         with open(path,'rb') as demo_file:
@@ -668,7 +672,8 @@ def run_demo(client,address,interface,shared,setup_info,info,path=None,seconds=1
             })
             power.start()
         first_live_frame = None
-        payload = {'streams':[{'type':110,'streamConnectionID':stream_id,'latencyMs':100,'uuid':display['uuid']}]}
+        payload = {'streams':[{'type':110,'streamConnectionID':stream_id,'latencyMs':overrides.get('latencyMs',100),
+                               'uuid':display['uuid']}]}
         if live:
             from .audio import AudioSender
             audio=AudioSender(client,shared,info,epoch_offset_secs=epoch_offset_secs)
@@ -711,7 +716,8 @@ def run_demo(client,address,interface,shared,setup_info,info,path=None,seconds=1
             audio_prep_thread.start()
             commands = UiCommands()
             from .display import DisplayPipeline
-            pipeline = DisplayPipeline(width,height,fps)
+            pipeline = DisplayPipeline(width,height,fps,encoder=overrides.get('encoder','auto'),
+                                       threads=overrides.get('threads'),bitrate=overrides.get('bitrate'))
             phase = 'display-start'
             before = time.monotonic()
             checkpoint(phase + '-start')
@@ -799,7 +805,7 @@ def run_demo(client,address,interface,shared,setup_info,info,path=None,seconds=1
                 call_audio = TelephonyCallRouter(client, shared, info, modes, mode_lock, mode_revision,
                                                  media_audio=audio)
                 call_audio.start()
-        packet_profile = screen_packet_profile(info)
+        packet_profile = overrides.get('profile') or screen_packet_profile(info)
         print('Screen packet profile={}'.format(packet_profile),flush=True)
         encoder = ScreenEncoder(shared,stream_id,packet_profile,epoch_offset_secs=epoch_offset_secs)
         if live:
@@ -808,7 +814,8 @@ def run_demo(client,address,interface,shared,setup_info,info,path=None,seconds=1
                                 request_keyframe=pipeline.request_keyframe,packet_profile=packet_profile,
                                 resume_record=not marelli_carline(info),
                                 keepalive_stats=bool(info.get('keepAliveSendStatsAsBody')),fps=fps,
-                                epoch_offset_secs=epoch_offset_secs)
+                                epoch_offset_secs=epoch_offset_secs,
+                                latency_ms=overrides.get('latencyMs',75))
             feedback=ScreenFeedback(client,commands,modes,resume,screen,resource_changed,audio,duck,mode_lock,mode_revision,
                                     reopen_audio=marelli_carline(info))
         if live:

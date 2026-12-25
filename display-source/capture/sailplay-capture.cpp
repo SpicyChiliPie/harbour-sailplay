@@ -43,6 +43,7 @@ int main(int argc, char **argv)
 {
     int width = 1920, height = 720, fps = 30, bitrate = 4000000;
     int rotation = 0;
+    int threads = 2;
     const char *outPath = nullptr;
     const char *inputMode = "screen";
     const char *encoderMode = "x264";
@@ -56,8 +57,10 @@ int main(int argc, char **argv)
         else if (a == "--out") outPath = argv[++i];
         else if (a == "--input") inputMode = argv[++i];
         else if (a == "--encoder") encoderMode = argv[++i];
+        else if (a == "--threads") threads = atoi(argv[++i]);
     }
     if (fps <= 0) fps = 30;
+    if (threads <= 0) threads = 2;
     if (width <= 0 || height <= 0) {
         fprintf(stderr, "sailplay-capture: invalid dimensions %dx%d\n", width, height);
         return 1;
@@ -114,7 +117,7 @@ int main(int argc, char **argv)
     }
 
     if (!useHw) {
-        if (!swEnc.init(width, height, fps, bitrate, onEncoded)) {
+        if (!swEnc.init(width, height, fps, bitrate, onEncoded, threads)) {
             fprintf(stderr, "sailplay-capture: x264 init failed: %s\n",
                     swEnc.lastError().c_str());
             if (out != stdout) fclose(out);

@@ -1,5 +1,7 @@
 import unittest
 import struct
+from unittest.mock import patch
+from carplay_proto import airplaytiming
 from carplay_proto.airplaytiming import timing_response
 
 
@@ -27,3 +29,12 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(ntp_resp[12:16], b'XNU1')
         self.assertEqual(struct.unpack('>QQQQ', ntp_resp[16:48]),
                          ((epoch + 2) << 32, 789, (epoch + 2) << 32, ((epoch + 2) << 32) + (1 << 31)))
+
+    def test_epoch_offset_is_the_same_for_every_caller(self):
+        # Truncating each clock again would give 1000 first and 999 later.
+        with patch.object(airplaytiming, '_epoch_offset', None), \
+                patch.object(airplaytiming.time, 'time', side_effect=[1100.9, 1101.1]), \
+                patch.object(airplaytiming.time, 'monotonic_ns', side_effect=[100500000000, 102000000000]):
+            first = airplaytiming.ntp_epoch_offset()
+            self.assertEqual(airplaytiming.ntp_epoch_offset(), first)
+        self.assertEqual(first, 1000 + airplaytiming.NTP_EPOCH_OFFSET)

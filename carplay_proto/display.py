@@ -187,8 +187,11 @@ def stop_projected_apps(grace=2, workers=False):
 
 
 class DisplayPipeline:
-    def __init__(self,width=1920,height=720,fps=30,encoded_width=None,encoded_height=None):
+    def __init__(self,width=1920,height=720,fps=30,encoded_width=None,encoded_height=None,
+                 encoder='auto',threads=None,bitrate=None):
         self.width,self.height,self.fps=width,height,fps
+        self.encoder,self.threads=encoder,threads
+        self.bitrate=bitrate or 4000000*fps//30
         self.encoded_width = encoded_width or width
         self.encoded_height = encoded_height or height
         self.processes=[]
@@ -273,8 +276,9 @@ class DisplayPipeline:
                     'QT_QPA_PLATFORM=wayland '
                     'WAYLAND_DISPLAY=imira-comp-0 /opt/sailplay/carui/carui /opt/sailplay/carui/main.qml {} {}'.format(self.width,self.height))
         self.capture=self.launch('capture','env XDG_RUNTIME_DIR=/run/user/100000 /opt/sailplay/sailplay-capture '
-                    '--input shm --encoder auto --out '+self.fifo+' --width {} --height {} --fps {} --bitrate {}'.format(
-                        self.encoded_width,self.encoded_height,self.fps,4000000*self.fps//30))
+                    '--input shm --encoder '+self.encoder+' --out '+self.fifo+' --width {} --height {} --fps {} --bitrate {}'.format(
+                        self.encoded_width,self.encoded_height,self.fps,self.bitrate)
+                    +(' --threads {}'.format(self.threads) if self.threads else ''))
         print('Sailife virtual UI/capture started; dedicated projection FIFO',flush=True)
         return self
 
