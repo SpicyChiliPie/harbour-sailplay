@@ -6,6 +6,8 @@ import socket
 import struct
 import time
 
+from .carplayctrl import MDNS_ADDR, MDNS_ADDR6
+
 
 SERVICES = ((b'_airplay', b'_tcp', b'local'),
             (b'_carplay', b'_tcp', b'local'))
@@ -147,13 +149,13 @@ def _listener(family, interface, index):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b'\0')
         if family == socket.AF_INET:
-            sock.bind(('', 5353))
+            sock.bind(('', MDNS_ADDR[1]))
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
-                            struct.pack('=4s4si', socket.inet_aton('224.0.0.251'), b'\0' * 4, index))
+                            struct.pack('=4s4si', socket.inet_aton(MDNS_ADDR[0]), b'\0' * 4, index))
         else:
-            sock.bind(('::', 5353))
+            sock.bind(('::', MDNS_ADDR6[1]))
             sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP,
-                            socket.inet_pton(family, 'ff02::fb') + struct.pack('@I', index))
+                            socket.inet_pton(family, MDNS_ADDR6[0]) + struct.pack('@I', index))
         sock.setblocking(False)
     except OSError:
         sock.close()

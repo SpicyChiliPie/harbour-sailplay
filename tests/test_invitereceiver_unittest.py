@@ -22,7 +22,7 @@ class InviteReceiverTests(unittest.TestCase):
             with open(setting, 'w') as output:
                 output.write('1\n')
             with open(table, 'w') as output:
-                output.write('fe80000000000000525 6a8fffe0717a6 22 40 20 80 wlan0\n'.replace('525 6', '5256'))
+                output.write('fe800000000000005256a8fffe0717a6 22 40 20 80 wlan0\n')
 
             def read():
                 with open(setting) as source:

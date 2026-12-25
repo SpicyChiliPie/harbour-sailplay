@@ -35,3 +35,11 @@ class RTSPTests(unittest.TestCase):
             client = RTSPClient(Socket([b'RTSP/1.0 200 OK\r\n' + response + b'\r\n\r\n']))
             with self.assertRaises(ValueError):
                 client.request('GET', '/info')
+    def test_an_unexpected_cseq_is_accepted_only_for_a_lenient_receiver(self):
+        for header in (b'', b'CSeq: 7\r\n'):
+            response = b'RTSP/1.0 200 OK\r\n' + header + b'Content-Length: 0\r\n\r\n'
+            client = RTSPClient(Socket([response]))
+            client.lenient_cseq = True
+            self.assertEqual(client.request('POST', '/pair-setup')[0], 200)
+            with self.assertRaisesRegex(ValueError, 'sequence mismatch'):
+                RTSPClient(Socket([response])).request('POST', '/pair-setup')
