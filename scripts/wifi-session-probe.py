@@ -398,7 +398,8 @@ def main():
         from carplay_proto.airplaydiscovery import endpoints
         candidates = None
         from carplay_proto.invitereceiver import InviteReceiver, needs_invite
-        if needs_invite(session):
+        invite = needs_invite(session)
+        if invite:
             invited.append(InviteReceiver(interface, session.get('bluetooth_address'),
                                           log=lambda line: print(line, flush=True)))
             try:
@@ -421,9 +422,9 @@ def main():
                     socket_endpoint(client.sock,'getsockname'),socket_endpoint(client.sock,'getpeername'),
                     (time.monotonic()-attempt_started)*1000),flush=True)
                 stage = 'public-info'
-                if needs_invite(session):
+                if invite:
                     # The AAWireless Nano never answers /info before pairing.
-                    status, headers, body = 455, {}, b''
+                    status, body = None, b''  # not asked
                     client.lenient_cseq = True
                     print('AirPlay public /info skipped; pairing first', flush=True)
                 else:
@@ -431,7 +432,7 @@ def main():
                         {'Content-Type':'application/x-apple-binary-plist', 'User-Agent':'AirPlay/566.25.21'})
                     print('AirPlay /info status={}, bytes={}'.format(status, len(body)), flush=True)
                 # Public /info does not establish encrypted media keys.
-                if status in (200, 401, 455):
+                if status in (None, 200, 401, 455):
                     from carplay_proto.airplaypair import pair_setup, pair_verify
                     identity_path = '/tmp/sailplay-airplay-identity.json'
                     try:
